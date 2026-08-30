@@ -1,10 +1,9 @@
-"""End-to-end test of the Gemini fallback path through the real `PagePipeline`.
+"""End-to-end test of the Gemini reconstruction path through the real `PagePipeline`.
 
-No real Gemini API key is used or required — per spec, Gemini must be
-mockable in tests. A stub `VisionPageExtractor` stands in for the real
-`GeminiPageExtractor`, while native/OCR extraction are also stubbed as
-empty/poor so routing genuinely reaches the "gemini" node. Rendering,
-graph execution, merging, annotation, and artifact persistence are all real.
+No real Gemini API key is used or required. A stub `VisionPageExtractor`
+stands in for the real `GeminiPageExtractor`, while native/OCR extraction are
+also stubbed as empty/poor so routing genuinely reaches the "gemini" node.
+Rendering, graph execution, merging, annotation, and artifact persistence are all real.
 """
 
 from pathlib import Path
@@ -12,7 +11,8 @@ from pathlib import Path
 from src.agents.graph import build_page_graph
 from src.application.page_pipeline import PagePipeline
 from src.core.config import Settings
-from src.domain.models import BlockProvenance, DocumentBlock, ParseOptions, ProviderPageResult
+from src.domain.models import AgentDecision, BlockProvenance, DocumentBlock, ParseOptions, ProviderPageResult
+from src.domain.quality import PageQualityAssessment
 from src.infrastructure.storage.local_runs import RunStorage
 
 
@@ -27,6 +27,16 @@ class EmptyOCR:
 
 
 class StubGemini:
+    async def assess_native_page(self, *, page_image_path, page_number, native_result, threshold) -> PageQualityAssessment:  # noqa: ANN001, ARG002
+        return PageQualityAssessment(score=0.0, status="fallback", reasons=["Docling extraction is empty"])
+
+    async def choose_next_tool(self, *, page_image_path, page_number, native_result, ocr_result, available_tools) -> AgentDecision:  # noqa: ANN001, ARG002
+        if native_result is None:
+            return AgentDecision(tool_name="docling_extract_page", score=0.0, reasons=["run Docling first"])
+        if ocr_result is None:
+            return AgentDecision(tool_name="unlimited_ocr_extract_page", score=0.0, reasons=["Docling extraction is empty"])
+        return AgentDecision(tool_name="reconstruct_page", score=0.9, reasons=["reconstruct from both tool outputs"])
+
     async def reconstruct_page(self, *, page_image_path, page_number, native_result, ocr_result) -> ProviderPageResult:  # noqa: ANN001, ARG002
         block = DocumentBlock(
             id="gemini_b0",

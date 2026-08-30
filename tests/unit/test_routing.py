@@ -47,9 +47,9 @@ def test_route_after_native_skips_gemini_when_unavailable() -> None:
     assert route_after_native(state) == "merge"
 
 
-def test_route_after_ocr_accepts_when_quality_good() -> None:
+def test_route_after_ocr_reconstructs_with_gemini_when_available() -> None:
     state = _state(ocr_quality=PageQualityAssessment(score=0.9, status="accepted", reasons=[]))
-    assert route_after_ocr(state) == "merge"
+    assert route_after_ocr(state) == "gemini"
 
 
 def test_route_after_ocr_falls_back_to_gemini_when_enabled_and_available() -> None:

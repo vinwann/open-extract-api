@@ -40,3 +40,11 @@ class GeminiPageReconstruction(BaseModel):
     """The full structured response requested for one page."""
 
     blocks: list[GeminiBlock]
+
+
+class GeminiQualityVerdict(BaseModel):
+    """Gemini's verdict on whether a provider extraction matches the page image."""
+
+    content_makes_sense: bool
+    score: float
+    reasons: list[str]

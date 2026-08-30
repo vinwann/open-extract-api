@@ -33,11 +33,10 @@ def route_after_ocr(state: PageExtractionState) -> str:
         state: Current graph state; requires `ocr_quality` to be set.
 
     Returns:
-        "merge" if OCR was accepted or Gemini is unavailable/disabled,
-        else "gemini".
+        "gemini" when the reconstruction agent is available, else "merge".
+        OCR is treated as evidence for reconstruction rather than the final
+        answer whenever Gemini can run.
     """
-    if state["ocr_quality"].status == "accepted":
-        return ROUTE_MERGE
     if state["enable_gemini_fallback"] and state["gemini_available"]:
         return ROUTE_GEMINI
     return ROUTE_MERGE

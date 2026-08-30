@@ -72,6 +72,7 @@ class PagePipeline:
             "final_result": None,
             "final_quality": None,
             "final_processing": None,
+            "agent_steps": [],
             "warnings": [],
             "errors": [],
         }

@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from src.agents.graph import build_page_graph
-from src.domain.models import BlockProvenance, DocumentBlock, ProviderPageResult
+from src.domain.models import AgentDecision, BlockProvenance, DocumentBlock, ProviderPageResult
+from src.domain.quality import PageQualityAssessment
 
 
 def _block(provider: str, text: str) -> DocumentBlock:
@@ -38,9 +39,20 @@ class FakeOCR:
 
 
 class FakeGemini:
-    def __init__(self, result: ProviderPageResult) -> None:
+    def __init__(self, result: ProviderPageResult, decisions: list[AgentDecision] | None = None) -> None:
         self.result = result
+        self.decisions = decisions or []
+        self.decision_calls = 0
         self.calls = 0
+
+    async def assess_native_page(self, *, page_image_path, page_number, native_result, threshold) -> PageQualityAssessment:  # noqa: ANN001, ARG002
+        return PageQualityAssessment(score=1.0, status="accepted", reasons=[])
+
+    async def choose_next_tool(self, *, page_image_path, page_number, native_result, ocr_result, available_tools) -> AgentDecision:  # noqa: ANN001, ARG002
+        self.decision_calls += 1
+        if self.decisions:
+            return self.decisions.pop(0)
+        return AgentDecision(tool_name=available_tools[0], score=0.0, reasons=["test default decision"])
 
     async def reconstruct_page(self, *, page_image_path, page_number, native_result, ocr_result) -> ProviderPageResult:  # noqa: ANN001, ARG002
         self.calls += 1
@@ -68,6 +80,7 @@ def _base_state(**overrides) -> dict:
         "final_result": None,
         "final_quality": None,
         "final_processing": None,
+        "agent_steps": [],
         "warnings": [],
         "errors": [],
     }
@@ -83,12 +96,19 @@ async def test_good_native_result_skips_ocr_and_gemini() -> None:
         )
     )
     ocr = FakeOCR(ProviderPageResult(provider="unlimited_ocr", blocks=[], text=""))
-    gemini = FakeGemini(ProviderPageResult(provider="gemini", blocks=[], text=""))
+    gemini = FakeGemini(
+        ProviderPageResult(provider="gemini", blocks=[], text=""),
+        decisions=[
+            AgentDecision(tool_name="docling_extract_page", score=0.0, reasons=["run Docling first"]),
+            AgentDecision(tool_name="accept_docling_result", content_makes_sense=True, score=1.0, reasons=["Docling matches image"]),
+        ],
+    )
     graph = build_page_graph(native, ocr, gemini)
 
     result = await graph.ainvoke(_base_state())
 
     assert native.calls == 1
+    assert gemini.decision_calls == 2
     assert ocr.calls == 0
     assert gemini.calls == 0
     assert result["final_quality"]["status"] == "accepted"
@@ -96,7 +116,7 @@ async def test_good_native_result_skips_ocr_and_gemini() -> None:
 
 
 @pytest.mark.asyncio
-async def test_poor_native_falls_back_to_accepted_ocr() -> None:
+async def test_poor_native_falls_back_to_ocr_then_gemini_reconstructs_from_both_outputs() -> None:
     native = FakeNative(ProviderPageResult(provider="docling", blocks=[], text=""))
     ocr = FakeOCR(
         ProviderPageResult(
@@ -105,16 +125,29 @@ async def test_poor_native_falls_back_to_accepted_ocr() -> None:
             text="ocr recovered plenty of good readable text",
         )
     )
-    gemini = FakeGemini(ProviderPageResult(provider="gemini", blocks=[], text=""))
+    gemini = FakeGemini(
+        ProviderPageResult(
+            provider="gemini",
+            blocks=[_block("gemini", "agent reconstructed from both outputs")],
+            text="agent reconstructed from both outputs",
+        ),
+        decisions=[
+            AgentDecision(tool_name="docling_extract_page", score=0.0, reasons=["run Docling first"]),
+            AgentDecision(tool_name="unlimited_ocr_extract_page", score=0.2, reasons=["Docling text does not match image"]),
+            AgentDecision(tool_name="reconstruct_page", score=0.9, reasons=["use both tool outputs"]),
+        ],
+    )
     graph = build_page_graph(native, ocr, gemini)
 
     result = await graph.ainvoke(_base_state())
 
     assert native.calls == 1
+    assert gemini.decision_calls == 3
     assert ocr.calls == 1
-    assert gemini.calls == 0
+    assert gemini.calls == 1
     assert result["final_quality"]["status"] == "accepted"
-    assert result["final_result"].text == "ocr recovered plenty of good readable text"
+    assert result["final_result"].provider == "gemini"
+    assert result["final_result"].text == "agent reconstructed from both outputs"
 
 
 @pytest.mark.asyncio
@@ -122,13 +155,19 @@ async def test_poor_native_and_ocr_falls_back_to_gemini() -> None:
     native = FakeNative(ProviderPageResult(provider="docling", blocks=[], text=""))
     ocr = FakeOCR(ProviderPageResult(provider="unlimited_ocr", blocks=[], text=""))
     gemini = FakeGemini(
-        ProviderPageResult(provider="gemini", blocks=[_block("gemini", "gemini reconstructed text")], text="gemini reconstructed text")
+        ProviderPageResult(provider="gemini", blocks=[_block("gemini", "gemini reconstructed text")], text="gemini reconstructed text"),
+        decisions=[
+            AgentDecision(tool_name="docling_extract_page", score=0.0, reasons=["run Docling first"]),
+            AgentDecision(tool_name="unlimited_ocr_extract_page", score=0.1, reasons=["Docling extraction is empty"]),
+            AgentDecision(tool_name="reconstruct_page", score=0.9, reasons=["OCR is weak; reconstruct from image"]),
+        ],
     )
     graph = build_page_graph(native, ocr, gemini)
 
     result = await graph.ainvoke(_base_state())
 
     assert native.calls == 1
+    assert gemini.decision_calls == 3
     assert ocr.calls == 1
     assert gemini.calls == 1
     assert result["final_quality"]["status"] == "accepted"
@@ -147,6 +186,29 @@ async def test_disabled_fallbacks_report_failed_without_calling_ocr_or_gemini() 
     assert ocr.calls == 0
     assert gemini.calls == 0
     assert result["final_quality"]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_gemini_unavailable_uses_accepted_ocr_result() -> None:
+    native = FakeNative(ProviderPageResult(provider="docling", blocks=[], text=""))
+    ocr = FakeOCR(
+        ProviderPageResult(
+            provider="unlimited_ocr",
+            blocks=[_block("unlimited_ocr", "ocr recovered plenty of good readable text")],
+            text="ocr recovered plenty of good readable text",
+        )
+    )
+    gemini = FakeGemini(ProviderPageResult(provider="gemini", blocks=[], text="should not be called"))
+    graph = build_page_graph(native, ocr, gemini)
+
+    result = await graph.ainvoke(_base_state(gemini_available=False))
+
+    assert native.calls == 1
+    assert gemini.decision_calls == 0
+    assert ocr.calls == 1
+    assert gemini.calls == 0
+    assert result["final_quality"]["status"] == "accepted"
+    assert result["final_result"].text == "ocr recovered plenty of good readable text"
 
 
 @pytest.mark.asyncio

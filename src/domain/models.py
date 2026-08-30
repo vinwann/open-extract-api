@@ -199,3 +199,15 @@ class ParseOptions(BaseModel):
     first_page: int | None = None
     last_page: int | None = None
     quality_threshold: float | None = None
+
+
+AgentToolName = Literal["docling_extract_page", "unlimited_ocr_extract_page", "accept_docling_result", "reconstruct_page", "finish_best_effort"]
+
+
+class AgentDecision(BaseModel):
+    """The document extraction orchestrator's next tool/action decision."""
+
+    tool_name: AgentToolName
+    content_makes_sense: bool = False
+    score: float = 0.0
+    reasons: list[str] = Field(default_factory=list)

@@ -7,7 +7,8 @@ protocols so the page pipeline can stay agnostic of provider SDK types.
 from pathlib import Path
 from typing import Protocol
 
-from src.domain.models import ProviderPageResult
+from src.domain.models import AgentDecision, ProviderPageResult
+from src.domain.quality import PageQualityAssessment
 
 
 class NativePageExtractor(Protocol):
@@ -45,7 +46,51 @@ class OCRPageExtractor(Protocol):
 
 
 class VisionPageExtractor(Protocol):
-    """A vision-language-model extractor used as a last-resort fallback."""
+    """A vision-language-model extractor used as the agentic judge/reconstructor."""
+
+    async def choose_next_tool(
+        self,
+        *,
+        page_image_path: Path,
+        page_number: int,
+        native_result: ProviderPageResult | None,
+        ocr_result: ProviderPageResult | None,
+        available_tools: list[str],
+    ) -> AgentDecision:
+        """Choose the next tool/action for the agentic extraction loop.
+
+        Args:
+            page_image_path: Path to the rendered page PNG.
+            page_number: One-based page number.
+            native_result: Docling tool output, if already run.
+            ocr_result: OCR tool output, if already run.
+            available_tools: Tool/action names the agent may choose.
+
+        Returns:
+            A structured tool/action decision.
+        """
+        ...
+
+    async def assess_native_page(
+        self,
+        *,
+        page_image_path: Path,
+        page_number: int,
+        native_result: ProviderPageResult,
+        threshold: float,
+    ) -> PageQualityAssessment:
+        """Decide whether the native extraction is good enough to accept.
+
+        Args:
+            page_image_path: Path to the rendered page PNG.
+            page_number: One-based page number.
+            native_result: Native extraction result to assess against the image.
+            threshold: Minimum quality score required for acceptance.
+
+        Returns:
+            A quality assessment used by graph routing.
+        """
+        ...
 
     async def reconstruct_page(
         self,
@@ -60,8 +105,8 @@ class VisionPageExtractor(Protocol):
         Args:
             page_image_path: Path to the rendered page PNG.
             page_number: One-based page number.
-            native_result: Prior native extraction result, if any, for context.
-            ocr_result: Prior OCR extraction result, if any, for context.
+            native_result: Docling tool output, if any, for context.
+            ocr_result: OCR tool output, if any, for context.
 
         Returns:
             A normalized provider result with canonical blocks and text.

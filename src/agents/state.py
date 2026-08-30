@@ -40,5 +40,6 @@ class PageExtractionState(TypedDict):
     final_quality: dict | None
     final_processing: dict | None
 
+    agent_steps: list[dict[str, str]]
     warnings: list[str]
     errors: list[str]
