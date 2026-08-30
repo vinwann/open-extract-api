@@ -3,13 +3,22 @@
 The `DocumentConverter` loads model weights lazily on first use and is
 expensive to construct, so one instance is shared across all pages/requests
 instead of being recreated per page.
+
+Docling ships its own built-in OCR fallback for image-only regions, but this
+pipeline has its own distinct, quality-gated OCR fallback stage (RapidOCR via
+`src.infrastructure.unlimited_ocr`). Running both would make the two stages
+redundant and hide the fallback path entirely, so Docling's own OCR is
+disabled here (`do_ocr=False`) — this extractor is a pure native-text-layer
+extractor, exactly as the "native" node in the page-extraction graph expects.
 """
 
 import asyncio
 from pathlib import Path
 from threading import Lock
 
-from docling.document_converter import DocumentConverter
+from docling.datamodel.base_models import InputFormat
+from docling.datamodel.pipeline_options import PdfPipelineOptions
+from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling_core.types.doc.document import DoclingDocument
 from PIL import Image
 
@@ -26,7 +35,8 @@ def _get_converter() -> DocumentConverter:
     if _converter is None:
         with _converter_lock:
             if _converter is None:
-                _converter = DocumentConverter()
+                pipeline_options = PdfPipelineOptions(do_ocr=False)
+                _converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options)})
     return _converter
 
 

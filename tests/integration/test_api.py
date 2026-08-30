@@ -83,3 +83,16 @@ def test_artifact_endpoints_serve_generated_files(simple_text_pdf_bytes: bytes) 
 def test_run_not_found_returns_404() -> None:
     response = client.get("/v1/runs/run_does_not_exist/pages/1")
     assert response.status_code == 404
+
+
+def test_scanned_page_falls_back_to_real_ocr(scanned_page_pdf_bytes: bytes) -> None:
+    """A page with no native text layer should be routed through the OCR fallback for real."""
+    response = client.post("/v1/parse/stream", files={"file": ("scanned.pdf", scanned_page_pdf_bytes, "application/pdf")})
+
+    events = [json.loads(line) for line in response.text.strip().split("\n") if line]
+    page_completed = next(event for event in events if event["type"] == "page_completed")
+
+    assert page_completed["processing"]["ocr_used"] is True
+    assert page_completed["processing"]["native_used"] is True
+    assert "scanned page sample text" in page_completed["text"].lower()
+    assert page_completed["quality"]["reasons"]

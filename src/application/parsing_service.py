@@ -70,13 +70,7 @@ class PDFParsingService:
         for page_number in page_numbers:
             yield PageStartedEvent(run_id=run_id, page_number=page_number)
             try:
-                page = await self._page_pipeline.process(
-                    storage,
-                    pdf_path,
-                    page_number,
-                    draw_bounding_boxes=options.draw_bounding_boxes,
-                    quality_threshold=options.quality_threshold,
-                )
+                page = await self._page_pipeline.process(storage, pdf_path, page_number, options=options)
             except PageExtractionError as exc:
                 pages_failed += 1
                 yield PageFailedEvent(run_id=run_id, page_number=page_number, error=PageErrorDetail(code=exc.code, message=exc.message))

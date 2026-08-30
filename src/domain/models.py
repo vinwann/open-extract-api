@@ -57,6 +57,37 @@ class BoundingBox(BaseModel):
             ny1=_clamp01(y1 / height),
         )
 
+    @classmethod
+    def from_normalized(cls, nx0: float, ny0: float, nx1: float, ny1: float, page_width: float, page_height: float) -> "BoundingBox":
+        """Build a bounding box from normalized [0, 1] coordinates, deriving pixel fields.
+
+        Used for providers (e.g. Gemini) that report bounding boxes as
+        fractions of the page rather than pixels.
+
+        Args:
+            nx0: Left edge as a fraction of page width.
+            ny0: Top edge as a fraction of page height.
+            nx1: Right edge as a fraction of page width.
+            ny1: Bottom edge as a fraction of page height.
+            page_width: Rendered page width in pixels.
+            page_height: Rendered page height in pixels.
+
+        Returns:
+            A BoundingBox with pixel coordinates derived from the normalized ones.
+        """
+        clamped_nx0, clamped_ny0 = _clamp01(nx0), _clamp01(ny0)
+        clamped_nx1, clamped_ny1 = _clamp01(nx1), _clamp01(ny1)
+        return cls(
+            x0=clamped_nx0 * page_width,
+            y0=clamped_ny0 * page_height,
+            x1=clamped_nx1 * page_width,
+            y1=clamped_ny1 * page_height,
+            nx0=clamped_nx0,
+            ny0=clamped_ny0,
+            nx1=clamped_nx1,
+            ny1=clamped_ny1,
+        )
+
 
 def _clamp01(value: float) -> float:
     return max(0.0, min(1.0, value))

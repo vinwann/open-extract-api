@@ -15,11 +15,12 @@ def render_page_metadata(page: dict, page_count: int) -> None:
 
     st.caption(f"Page {page['page_number']} / {page_count}")
 
-    col1, col2, col3, col4 = st.columns(4)
+    col1, col2, col3, col4, col5 = st.columns(5)
     col1.metric("Quality", f"{quality.get('score', 0):.2f}")
     col2.metric("Native", processing.get("native_parser") or "-")
     col3.metric("OCR", "Used" if processing.get("ocr_used") else "Not used")
-    col4.metric("Duration", f"{(page.get('duration_ms') or 0) / 1000:.1f}s")
+    col4.metric("Gemini", "Used" if processing.get("vlm_used") else "Not used")
+    col5.metric("Duration", f"{(page.get('duration_ms') or 0) / 1000:.1f}s")
 
     if quality.get("reasons"):
         st.warning("Fallback reason(s):\n" + "\n".join(f"- {reason}" for reason in quality["reasons"]))

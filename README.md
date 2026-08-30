@@ -1,6 +1,6 @@
 # open-extract-api
 
-A locally runnable, agentic document extraction application — a FastAPI backend plus a Streamlit frontend, in the spirit of LandingAI's Agentic Document Extraction, built to run entirely on a developer machine.
+A locally runnable, agentic document extraction application — a FastAPI backend plus a Streamlit frontend, built to run entirely on a developer machine.
 
 Upload a PDF, and it is processed **one page at a time**, streaming each finished page back to the browser immediately: an annotated preview image with bounding boxes, grounded Markdown (tables as HTML `<table>` blocks), plain text, and structured JSON blocks with page-pixel coordinates.
 
@@ -22,27 +22,68 @@ src/
 ├── main.py                    FastAPI app instance
 ├── api/                       thin HTTP routes (health, parse/stream, artifacts)
 ├── core/                      settings, logging, exceptions, DI
-├── domain/                    canonical models, streaming events, quality gate, provider protocols
-├── application/               page pipeline + run orchestration (the actual logic)
+├── domain/                    canonical models, streaming events, quality gate, validation, provider protocols
+├── application/               page pipeline, run orchestration, Docling/OCR merge strategy
+├── agents/                    the small per-page LangGraph state machine
+│   ├── graph.py                builds/compiles the graph
+│   ├── routing.py               conditional-edge routing functions
+│   ├── state.py                 PageExtractionState TypedDict
+│   └── nodes/                   one function per graph node
 ├── infrastructure/
-│   ├── pdf/                   pypdfium2 page inspection + rendering
-│   ├── docling/                Docling provider + canonical mapper
-│   └── storage/                local run/page artifact paths
+│   ├── pdf/                    pypdfium2 page inspection + rendering
+│   ├── docling/                 Docling provider + canonical mapper (native-text-layer only)
+│   ├── unlimited_ocr/            RapidOCR provider + mapper (local, no request limits)
+│   ├── gemini/                   Gemini VLM provider + structured-output schema + mapper
+│   └── storage/                  local run/page artifact paths
 ├── rendering/                  centralized Markdown + HTML table renderer
 └── visualization/              bounding-box annotator (Pillow)
 ```
 
 Every provider maps into one canonical page/block model before it reaches the renderer, the annotator, or the frontend — no provider-specific shapes leak out.
 
-### Page pipeline (current)
+### Page pipeline
+
+Provider extraction and fallback routing run inside a small LangGraph state machine, invoked once per page:
 
 ```text
-PDF → render page to PNG → Docling extraction → canonical blocks
-    → deterministic quality assessment → central Markdown/HTML rendering
-    → bounding-box annotation → persist artifacts → stream page result
+START
+ │
+ ▼
+native_extract (Docling, native text layer only)
+ │
+ ▼
+assess_native ──accepted──────────────────────────────┐
+ │ fallback                                            │
+ ▼                                                      │
+ocr (RapidOCR, only if enabled)                         │
+ │                                                       │
+ ▼                                                       │
+assess_ocr ──accepted─────────────────────────────────►  │
+ │ fallback                                              │
+ ▼                                                        │
+gemini (only if enabled + GEMINI_API_KEY set)             │
+ │                                                        │
+ ▼                                                        ▼
+merge (conservative Docling/OCR merge, final quality/provenance rollup)
+ │
+ ▼
+validate (deterministic structural checks)
+ │
+ ▼
+END
 ```
 
-**Current MVP scope:** Docling is the only extraction provider wired in. The quality gate runs and is reported on every page (`quality.score` / `status` / `reasons`), but pages are not yet automatically routed to an OCR or Gemini fallback when quality is poor — that routing (Unlimited OCR, Docling/OCR merge, a small LangGraph state machine, and an optional Gemini VLM fallback) is the next phase and is not implemented yet. A pure-image or scanned page will currently show `status: "fallback"` with no fallback provider run.
+Around that graph, `PagePipeline` renders the page to PNG, runs the graph, then renders Markdown, draws the annotated preview, and persists artifacts:
+
+```text
+PDF → render page to PNG → [page-extraction graph] → canonical blocks
+    → central Markdown/HTML rendering → bounding-box annotation
+    → persist artifacts → stream page result
+```
+
+Every page reports which stage(s) actually ran (`processing.native_used` / `ocr_used` / `vlm_used`) and, when a fallback occurred, *why* (`quality.reasons`, e.g. `"native text coverage too low"`).
+
+A page-level failure that reaches the OCR or Gemini node never aborts the whole page: it degrades to an empty result for that stage and routing continues (falls through to the next stage, or to whatever was already produced). Only a hard failure in Docling itself fails the page.
 
 ## Requirements
 
@@ -61,13 +102,18 @@ cd frontend
 uv sync
 ```
 
-## Configuring Gemini (optional, not yet used)
+## Configuring Gemini (optional)
 
-The `.env` file has `GEMINI_API_KEY` / `GEMINI_MODEL` placeholders reserved for the upcoming Gemini VLM fallback phase. Gemini fallback automatically stays disabled while `GEMINI_API_KEY` is empty. There is nothing to configure yet in this MVP milestone.
+Gemini is the last-resort fallback, only reached when both Docling and OCR fail the quality gate. To enable it:
 
-## Configuring Unlimited OCR (optional, not yet used)
+1. Get an API key from [Google AI Studio](https://aistudio.google.com/).
+2. Set `GEMINI_API_KEY=...` in `.env` (and optionally `GEMINI_MODEL`, default `gemini-2.5-flash`).
 
-`UNLIMITED_OCR_MODEL` / `UNLIMITED_OCR_MAX_TOKENS` are reserved for the OCR fallback phase, which is not implemented yet in this milestone.
+Gemini fallback automatically stays disabled — the graph never routes to it, and no client is constructed — while `GEMINI_API_KEY` is empty, regardless of `enable_gemini_fallback`. No API key is required to run the rest of the app.
+
+## Configuring Unlimited OCR
+
+The OCR fallback runs on [RapidOCR](https://github.com/RapidAI/RapidOCR), a permissively licensed (Apache-2.0), fully local OCR engine — no per-request API limits, hence "unlimited". Nothing to configure: it downloads its own small ONNX models on first use and then runs entirely offline. `UNLIMITED_OCR_MODEL` / `UNLIMITED_OCR_MAX_TOKENS` are reserved for future named-model configurability and are currently unused.
 
 ## Running it
 
@@ -158,7 +204,9 @@ uv run streamlit run app.py
 
 ## Current MVP limitations
 
-- No OCR fallback, no Docling/OCR merge, no LangGraph routing, and no Gemini VLM fallback yet — only Docling native extraction runs. The `enable_ocr_fallback` / `enable_gemini_fallback` request options are accepted but currently unused.
-- Docling's layout/table-structure models can occasionally misclassify small or sparse tables (e.g. as a picture) or collapse an entirely-empty column — this is a model-accuracy limitation, not a bug in the canonical mapping, and is exactly the kind of page the (future) quality-gated fallback exists to catch.
+- The Docling/OCR merge is intentionally conservative: when native quality is poor but produced *some* block structure (e.g. a roughly-correct table region), that structure/geometry is kept and OCR's text becomes the page's plain-text output, but block-level text is not blended — there is no per-block OCR-to-bbox alignment in this MVP. When native produced no structure at all, OCR's blocks are used wholesale.
+- Gemini is asked for normalized bounding boxes on a best-effort basis; a VLM's spatial grounding is not pixel-exact like Docling's, so Gemini-resolved pages may have fewer or looser bounding boxes than native/OCR-resolved ones.
+- Docling's layout/table-structure models can occasionally misclassify small or sparse tables (e.g. as a picture) or collapse an entirely-empty column — this is a model-accuracy limitation, not a bug in the canonical mapping, and is exactly the kind of page the quality-gated fallback exists to catch.
+- RapidOCR maps each detected text line to its own paragraph block (no paragraph/column grouping) — a deliberate MVP simplification.
 - Pages are processed strictly sequentially, in-process — no horizontal scalability, no persistent job recovery, no multi-tenancy, no auth.
 - List items are mapped one-per-block rather than grouped into a single ordered/unordered list block.

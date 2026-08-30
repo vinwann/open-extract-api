@@ -3,8 +3,10 @@
 import io
 
 import pytest
+from PIL import Image, ImageDraw, ImageFont
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
 
@@ -50,6 +52,29 @@ def bank_form_pdf_bytes() -> bytes:
     table = Table(data)
     table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 1, colors.black)]))
     document.build([table])
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def scanned_page_pdf_bytes() -> bytes:
+    """A one-page PDF with text rendered only as a full-page raster image (no native text layer).
+
+    Forces Docling's native extraction to come back effectively empty, so the
+    quality gate routes the page to the OCR fallback. Large text at full page
+    resolution keeps it legible to RapidOCR after the PDF-embed/re-render round trip.
+    """
+    width, height = 1700, 2200
+    image = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=60)
+    draw.text((100, 100), "Scanned Page Sample Text", fill="black", font=font)
+    draw.text((100, 220), "This page has no native text layer at all.", fill="black", font=font)
+
+    buffer = io.BytesIO()
+    doc_canvas = canvas.Canvas(buffer, pagesize=letter)
+    page_width, page_height = letter
+    doc_canvas.drawImage(ImageReader(image), 0, 0, width=page_width, height=page_height)
+    doc_canvas.save()
     return buffer.getvalue()
 
 
